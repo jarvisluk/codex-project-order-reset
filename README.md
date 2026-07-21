@@ -3,7 +3,7 @@
 ## Prompt
 
 ```text
-Run ./reset-codex-project-order.sh to clear the persisted Codex project order. Do not reimplement the cleanup or edit the Codex state manually. The script handles quitting Codex, removing the locked project order, and reopening Codex after the cleanup. When it finishes, confirm that Codex has restarted and report whether the reset succeeded.
+Use https://github.com/jarvisluk/codex-project-order-reset and run ./reset-codex-project-order.sh from that repository to clear the persisted Codex project order. Do not reimplement the cleanup or edit the Codex state manually. The script handles quitting Codex, removing the locked project order, and reopening Codex after the cleanup. When it finishes, confirm that Codex has restarted and report whether the reset succeeded.
 ```
 
 ## Problem
