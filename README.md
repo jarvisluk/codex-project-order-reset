@@ -3,9 +3,7 @@
 ## Prompt
 
 ```text
-Fix the macOS ChatGPT/Codex sidebar bug where “By project → Last updated” is selected but project groups remain locked in a persisted order.
-
-Use this repository to safely remove only the top-level project-order key from ~/.codex/.codex-global-state.json. Before changing anything, inspect the local state without exposing project paths and obtain explicit approval. Fully quit ChatGPT/Codex, preserve a timestamped backup, perform a validated atomic JSON update, restart the app, and confirm that project-order remains absent. Do not terminate Codex Proxy, alter other settings, leave launchd jobs or helper processes behind, or publish external comments without prior review. Stop without changing the original file if the state is invalid, a dependency is unavailable, or the app cannot fully quit.
+Run ./reset-codex-project-order.sh to clear the persisted Codex project order. Do not reimplement the cleanup or edit the Codex state manually. The script handles quitting Codex, removing the locked project order, and reopening Codex after the cleanup. When it finishes, confirm that Codex has restarted and report whether the reset succeeded.
 ```
 
 ## Problem
