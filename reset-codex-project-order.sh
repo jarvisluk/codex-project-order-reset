@@ -5,133 +5,137 @@ set -euo pipefail
 readonly APP_PATH="/Applications/ChatGPT.app"
 readonly APP_BUNDLE_ID="com.openai.codex"
 readonly STATE_FILE="$HOME/.codex/.codex-global-state.json"
-readonly QUIT_TIMEOUT_SECONDS="${CODEX_QUIT_TIMEOUT_SECONDS:-30}"
-readonly JOB_LABEL="com.openai.codex.reset-project-order"
-readonly SCRIPT_PATH="${0:A}"
-
-tmp_file=""
-relaunch_needed=0
+readonly QUIT_TIMEOUT_SECONDS="${CODEX_QUIT_TIMEOUT_SECONDS:-60}"
+readonly SCRIPT_NAME="Codex Project Order Reset"
 
 fail() {
   print -u2 -- "Error: $*"
   exit 1
 }
 
-codex_is_running() {
-  pgrep -x ChatGPT >/dev/null 2>&1 ||
-    pgrep -f '^/Applications/ChatGPT\.app/Contents/Resources/codex .*app-server' >/dev/null 2>&1
-}
+submit_worker() {
+  local jq_bin
+  local job_label
+  local worker_payload
 
-notify_result() {
-  local message="$1"
-  osascript -e "display notification \"$message\" with title \"Codex Project Order Reset\"" >/dev/null 2>&1 || true
-}
-
-remove_worker_job() {
-  trap - EXIT INT TERM
-  launchctl remove "$JOB_LABEL" >/dev/null 2>&1 || true
-}
-
-worker_cleanup() {
-  local status="$?"
-  trap - EXIT INT TERM
-
-  if [[ -n "$tmp_file" ]]; then
-    rm -f "$tmp_file"
-  fi
-
-  if (( relaunch_needed )) && ! pgrep -x ChatGPT >/dev/null 2>&1; then
-    open "$APP_PATH" >/dev/null 2>&1 || true
-  fi
-
-  if (( status != 0 )); then
-    notify_result "Reset did not complete; the original state or a timestamped backup is available."
-  fi
-
-  launchctl remove "$JOB_LABEL" >/dev/null 2>&1 || true
-  exit "$status"
-}
-
-run_worker() {
-  local jq_bin="$1"
-  local backup_file
-  local timestamp
-
-  trap worker_cleanup EXIT INT TERM
-
-  [[ -x "$jq_bin" ]] || fail "jq is not executable at $jq_bin."
+  command -v launchctl >/dev/null 2>&1 || fail "launchctl is required."
+  jq_bin="$(command -v jq)" || fail "jq is required (brew install jq)."
   [[ -d "$APP_PATH" ]] || fail "App not found at $APP_PATH."
   [[ -f "$STATE_FILE" ]] || fail "State file not found at $STATE_FILE."
   [[ "$QUIT_TIMEOUT_SECONDS" == <-> ]] || fail "CODEX_QUIT_TIMEOUT_SECONDS must be an integer."
   "$jq_bin" -e . "$STATE_FILE" >/dev/null || fail "State file is not valid JSON; nothing was changed."
 
-  # Give the invoking agent enough time to receive the submission result before
-  # quitting the app that hosts it.
-  sleep 1
+  job_label="com.openai.codex.reset-project-order.once.$(date +%s).$$"
 
-  if codex_is_running; then
-    osascript -e "tell application id \"$APP_BUNDLE_ID\" to quit"
-    relaunch_needed=1
+  worker_payload="$(/bin/cat <<'ZSH'
+set -euo pipefail
 
-    for ((elapsed = 0; elapsed < QUIT_TIMEOUT_SECONDS * 4; elapsed++)); do
-      codex_is_running || break
-      sleep 0.25
-    done
+label="$1"
+jq_bin="$2"
+state_file="$3"
+app_path="$4"
+app_bundle_id="$5"
+quit_timeout_seconds="$6"
+notification_title="$7"
 
-    codex_is_running && fail "Codex did not fully quit within ${QUIT_TIMEOUT_SECONDS}s; nothing was changed."
+tmp_file=""
+relaunch_needed=0
+
+notify() {
+  local message="$1"
+  /usr/bin/osascript \
+    -e "display notification \"$message\" with title \"$notification_title\"" \
+    >/dev/null 2>&1 || true
+}
+
+cleanup() {
+  local status="$?"
+  trap - EXIT INT TERM
+
+  if [[ -n "$tmp_file" ]]; then
+    /bin/rm -f "$tmp_file"
   fi
 
-  timestamp="$(date +%Y%m%d-%H%M%S)"
-  backup_file="${STATE_FILE}.before-project-order-reset-${timestamp}"
-  tmp_file="$(mktemp "${STATE_FILE}.tmp.XXXXXX")"
+  if (( relaunch_needed )) && ! /usr/bin/pgrep -x ChatGPT >/dev/null 2>&1; then
+    /usr/bin/open "$app_path" >/dev/null 2>&1 || true
+  fi
 
-  cp -p "$STATE_FILE" "$backup_file"
-  "$jq_bin" 'del(.["project-order"])' "$STATE_FILE" > "$tmp_file"
-  "$jq_bin" -e 'has("project-order") | not' "$tmp_file" >/dev/null
-  chmod 600 "$tmp_file"
-  mv "$tmp_file" "$STATE_FILE"
-  tmp_file=""
+  if (( status != 0 )); then
+    notify "Reset did not complete; the original state or a timestamped backup is available."
+  fi
 
-  open "$APP_PATH"
-  relaunch_needed=0
+  # Removing the submitted job normally terminates this worker immediately.
+  # Exiting zero is the fallback if launchctl cannot find the job.
+  /bin/launchctl remove "$label" >/dev/null 2>&1 || true
+  exit 0
+}
 
-  for ((elapsed = 0; elapsed < 60; elapsed++)); do
-    pgrep -x ChatGPT >/dev/null 2>&1 && break
-    sleep 0.25
+trap cleanup EXIT INT TERM
+
+"$jq_bin" -e . "$state_file" >/dev/null
+
+# Allow the invoking Agent call to return before closing its host application.
+/bin/sleep 1
+
+if /usr/bin/pgrep -x ChatGPT >/dev/null 2>&1; then
+  /usr/bin/osascript -e "tell application id \"$app_bundle_id\" to quit"
+  relaunch_needed=1
+
+  for ((elapsed = 0; elapsed < quit_timeout_seconds * 4; elapsed++)); do
+    /usr/bin/pgrep -x ChatGPT >/dev/null 2>&1 || break
+    /bin/sleep 0.25
   done
 
-  if pgrep -x ChatGPT >/dev/null 2>&1; then
-    notify_result "Project order cleared and Codex restarted."
-  else
-    relaunch_needed=1
-    fail "Reset succeeded, but Codex did not restart automatically."
+  if /usr/bin/pgrep -x ChatGPT >/dev/null 2>&1; then
+    print -u2 -- "ChatGPT/Codex did not fully quit within ${quit_timeout_seconds}s."
+    exit 1
   fi
-
-  print -- "Removed project-order."
-  print -- "Backup: $backup_file"
-  print -- "ChatGPT/Codex restarted successfully."
-
-  remove_worker_job
-}
-
-submit_worker() {
-  local jq_bin
-
-  command -v launchctl >/dev/null 2>&1 || fail "launchctl is required."
-  jq_bin="$(command -v jq)" || fail "jq is required (brew install jq)."
-  [[ -x "$SCRIPT_PATH" ]] || fail "Script is not executable: $SCRIPT_PATH"
-
-  if launchctl list "$JOB_LABEL" >/dev/null 2>&1; then
-    fail "A reset worker is already running: $JOB_LABEL"
-  fi
-
-  launchctl submit -l "$JOB_LABEL" -- "$SCRIPT_PATH" --worker "$jq_bin"
-  print -- "Reset worker started. ChatGPT/Codex will quit and reopen automatically."
-}
-
-if [[ "${1:-}" == "--worker" ]]; then
-  [[ -n "${2:-}" ]] || fail "Missing jq path for worker mode."
-  run_worker "$2"
-else
-  submit_worker
 fi
+
+timestamp="$(/bin/date +%Y%m%d-%H%M%S)"
+backup_file="${state_file}.before-project-order-reset-${timestamp}"
+tmp_file="$(/usr/bin/mktemp "${state_file}.tmp.XXXXXX")"
+
+/bin/cp -p "$state_file" "$backup_file"
+"$jq_bin" 'del(.["project-order"])' "$state_file" > "$tmp_file"
+"$jq_bin" -e 'has("project-order") | not' "$tmp_file" >/dev/null
+/bin/chmod 600 "$tmp_file"
+/bin/mv "$tmp_file" "$state_file"
+tmp_file=""
+
+/usr/bin/open "$app_path"
+relaunch_needed=1
+
+for ((elapsed = 0; elapsed < 60; elapsed++)); do
+  /usr/bin/pgrep -x ChatGPT >/dev/null 2>&1 && break
+  /bin/sleep 0.25
+done
+
+if ! /usr/bin/pgrep -x ChatGPT >/dev/null 2>&1; then
+  print -u2 -- "Reset succeeded, but ChatGPT/Codex did not restart automatically."
+  exit 1
+fi
+
+relaunch_needed=0
+notify "Project order cleared and Codex restarted."
+print -- "Removed project-order."
+print -- "Backup: $backup_file"
+print -- "ChatGPT/Codex restarted successfully."
+ZSH
+)"
+
+  launchctl submit -l "$job_label" -- \
+    /bin/zsh -c "$worker_payload" reset-project-order-worker \
+    "$job_label" \
+    "$jq_bin" \
+    "$STATE_FILE" \
+    "$APP_PATH" \
+    "$APP_BUNDLE_ID" \
+    "$QUIT_TIMEOUT_SECONDS" \
+    "$SCRIPT_NAME"
+
+  print -- "Reset worker started: $job_label"
+  print -- "ChatGPT/Codex will quit and reopen automatically."
+}
+
+submit_worker
