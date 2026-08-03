@@ -41,6 +41,12 @@ notification_title="$7"
 tmp_file=""
 relaunch_needed=0
 
+chatgpt_is_running() {
+  /bin/ps -axo args= | /usr/bin/awk \
+    -v target="$app_path/Contents/MacOS/ChatGPT" \
+    '$1 == target { found = 1 } END { exit !found }'
+}
+
 notify() {
   local message="$1"
   /usr/bin/osascript \
@@ -56,7 +62,7 @@ cleanup() {
     /bin/rm -f "$tmp_file"
   fi
 
-  if (( relaunch_needed )) && ! /usr/bin/pgrep -x ChatGPT >/dev/null 2>&1; then
+  if (( relaunch_needed )) && ! chatgpt_is_running; then
     /usr/bin/open "$app_path" >/dev/null 2>&1 || true
   fi
 
@@ -66,7 +72,8 @@ cleanup() {
 
   # Removing the submitted job normally terminates this worker immediately.
   # Exiting zero is the fallback if launchctl cannot find the job.
-  /bin/launchctl remove "$label" >/dev/null 2>&1 || true
+  /bin/launchctl bootout "gui/$(/usr/bin/id -u)/$label" >/dev/null 2>&1 ||
+    /bin/launchctl remove "$label" >/dev/null 2>&1 || true
   exit 0
 }
 
@@ -77,16 +84,16 @@ trap cleanup EXIT INT TERM
 # Allow the invoking Agent call to return before closing its host application.
 /bin/sleep 1
 
-if /usr/bin/pgrep -x ChatGPT >/dev/null 2>&1; then
+if chatgpt_is_running; then
   /usr/bin/osascript -e "tell application id \"$app_bundle_id\" to quit"
   relaunch_needed=1
 
   for ((elapsed = 0; elapsed < quit_timeout_seconds * 4; elapsed++)); do
-    /usr/bin/pgrep -x ChatGPT >/dev/null 2>&1 || break
+    chatgpt_is_running || break
     /bin/sleep 0.25
   done
 
-  if /usr/bin/pgrep -x ChatGPT >/dev/null 2>&1; then
+  if chatgpt_is_running; then
     print -u2 -- "ChatGPT/Codex did not fully quit within ${quit_timeout_seconds}s."
     exit 1
   fi
@@ -107,11 +114,11 @@ tmp_file=""
 relaunch_needed=1
 
 for ((elapsed = 0; elapsed < 60; elapsed++)); do
-  /usr/bin/pgrep -x ChatGPT >/dev/null 2>&1 && break
+  chatgpt_is_running && break
   /bin/sleep 0.25
 done
 
-if ! /usr/bin/pgrep -x ChatGPT >/dev/null 2>&1; then
+if ! chatgpt_is_running; then
   print -u2 -- "Reset succeeded, but ChatGPT/Codex did not restart automatically."
   exit 1
 fi
