@@ -7,6 +7,8 @@ readonly APP_BUNDLE_ID="com.openai.codex"
 readonly STATE_FILE="$HOME/.codex/.codex-global-state.json"
 readonly QUIT_TIMEOUT_SECONDS="${CODEX_QUIT_TIMEOUT_SECONDS:-60}"
 readonly SCRIPT_NAME="Codex Project Order Reset"
+readonly LOCK_DIR="${TMPDIR:-/tmp}/com.openai.codex.reset-project-order.lock"
+readonly LOG_FILE="${TMPDIR:-/tmp}/com.openai.codex.reset-project-order.log"
 
 fail() {
   print -u2 -- "Error: $*"
@@ -15,28 +17,37 @@ fail() {
 
 submit_worker() {
   local jq_bin
-  local job_label
+  local worker_pid
   local worker_payload
 
-  command -v launchctl >/dev/null 2>&1 || fail "launchctl is required."
   jq_bin="$(command -v jq)" || fail "jq is required (brew install jq)."
   [[ -d "$APP_PATH" ]] || fail "App not found at $APP_PATH."
   [[ -f "$STATE_FILE" ]] || fail "State file not found at $STATE_FILE."
   [[ "$QUIT_TIMEOUT_SECONDS" == <-> ]] || fail "CODEX_QUIT_TIMEOUT_SECONDS must be an integer."
   "$jq_bin" -e . "$STATE_FILE" >/dev/null || fail "State file is not valid JSON; nothing was changed."
 
-  job_label="com.openai.codex.reset-project-order.once.$(date +%s).$$"
+  if ! /bin/mkdir "$LOCK_DIR" 2>/dev/null; then
+    if [[ -f "$LOCK_DIR/pid" ]] &&
+      worker_pid="$(<"$LOCK_DIR/pid")" &&
+      [[ "$worker_pid" == <-> ]] &&
+      /bin/kill -0 "$worker_pid" 2>/dev/null; then
+      fail "A reset worker is already running (PID $worker_pid)."
+    fi
+
+    /bin/rm -rf "$LOCK_DIR"
+    /bin/mkdir "$LOCK_DIR" || fail "Could not create the reset lock."
+  fi
 
   worker_payload="$(/bin/cat <<'ZSH'
 set -euo pipefail
 
-label="$1"
-jq_bin="$2"
-state_file="$3"
-app_path="$4"
-app_bundle_id="$5"
-quit_timeout_seconds="$6"
-notification_title="$7"
+jq_bin="$1"
+state_file="$2"
+app_path="$3"
+app_bundle_id="$4"
+quit_timeout_seconds="$5"
+notification_title="$6"
+lock_dir="$7"
 
 tmp_file=""
 relaunch_needed=0
@@ -70,11 +81,8 @@ cleanup() {
     notify "Reset did not complete; the original state or a timestamped backup is available."
   fi
 
-  # Removing the submitted job normally terminates this worker immediately.
-  # Exiting zero is the fallback if launchctl cannot find the job.
-  /bin/launchctl bootout "gui/$(/usr/bin/id -u)/$label" >/dev/null 2>&1 ||
-    /bin/launchctl remove "$label" >/dev/null 2>&1 || true
-  exit 0
+  /bin/rm -rf "$lock_dir"
+  exit "$status"
 }
 
 trap cleanup EXIT INT TERM
@@ -131,18 +139,22 @@ print -- "ChatGPT/Codex restarted successfully."
 ZSH
 )"
 
-  launchctl submit -l "$job_label" -- \
-    /bin/zsh -c "$worker_payload" reset-project-order-worker \
-    "$job_label" \
+  /usr/bin/nohup /bin/zsh -c "$worker_payload" reset-project-order-worker \
     "$jq_bin" \
     "$STATE_FILE" \
     "$APP_PATH" \
     "$APP_BUNDLE_ID" \
     "$QUIT_TIMEOUT_SECONDS" \
-    "$SCRIPT_NAME"
+    "$SCRIPT_NAME" \
+    "$LOCK_DIR" \
+    >"$LOG_FILE" 2>&1 </dev/null &!
 
-  print -- "Reset worker started: $job_label"
+  worker_pid="$!"
+  print -r -- "$worker_pid" > "$LOCK_DIR/pid"
+
+  print -- "Reset worker started: PID $worker_pid"
   print -- "ChatGPT/Codex will quit and reopen automatically."
+  print -- "Log: $LOG_FILE"
 }
 
 submit_worker

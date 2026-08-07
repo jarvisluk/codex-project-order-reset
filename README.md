@@ -17,13 +17,13 @@ This behavior is tracked in [openai/codex#31836](https://github.com/openai/codex
 The included [`reset-codex-project-order.sh`](reset-codex-project-order.sh) provides a repeatable macOS workaround that:
 
 - gracefully quits ChatGPT/Codex and waits for the desktop process to stop;
-- delegates cleanup to a self-removing one-shot worker so it survives the Codex app exiting;
+- delegates cleanup to a detached one-shot worker so it survives the Codex app exiting;
 - validates the Codex global state before modifying it;
 - creates a timestamped backup of the complete state file;
 - atomically removes only the top-level `project-order` key;
 - verifies the resulting JSON and restarts ChatGPT/Codex;
 - fails without replacing the original state when validation or shutdown fails;
-- removes its one-shot launchd worker after success or failure and leaves no persistent helper or background loop.
+- uses an atomic lock to prevent overlapping resets, then removes the lock after success or failure and leaves no persistent helper or background loop.
 
 The script targets `/Applications/ChatGPT.app`, uses `~/.codex/.codex-global-state.json`, requires macOS and `jq`, and is intended as a temporary workaround rather than an official fix. Pinned-project behavior and all unrelated Codex settings remain outside its scope.
 
