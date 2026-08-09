@@ -112,8 +112,21 @@ backup_file="${state_file}.before-project-order-reset-${timestamp}"
 tmp_file="$(/usr/bin/mktemp "${state_file}.tmp.XXXXXX")"
 
 /bin/cp -p "$state_file" "$backup_file"
-"$jq_bin" 'del(.["project-order"])' "$state_file" > "$tmp_file"
-"$jq_bin" -e 'has("project-order") | not' "$tmp_file" >/dev/null
+"$jq_bin" '
+  del(.["project-order"])
+  | if (.["electron-persisted-atom-state"] | type) == "object" then
+      del(.["electron-persisted-atom-state"]["unified-sidebar-project-order-v1"])
+    else
+      .
+    end
+' "$state_file" > "$tmp_file"
+"$jq_bin" -e '
+  (has("project-order") | not)
+  and (
+    (.["electron-persisted-atom-state"] | type) != "object"
+    or (.["electron-persisted-atom-state"] | has("unified-sidebar-project-order-v1") | not)
+  )
+' "$tmp_file" >/dev/null
 /bin/chmod 600 "$tmp_file"
 /bin/mv "$tmp_file" "$state_file"
 tmp_file=""
@@ -132,8 +145,8 @@ if ! chatgpt_is_running; then
 fi
 
 relaunch_needed=0
-notify "Project order cleared and Codex restarted."
-print -- "Removed project-order."
+notify "Persisted project orders cleared and Codex restarted."
+print -- "Removed project-order and unified-sidebar-project-order-v1 when present."
 print -- "Backup: $backup_file"
 print -- "ChatGPT/Codex restarted successfully."
 ZSH
