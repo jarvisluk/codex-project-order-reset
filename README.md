@@ -29,4 +29,4 @@ The script targets `/Applications/ChatGPT.app`, uses `~/.codex/.codex-global-sta
 
 ## License
 
-[MIT](LICENSE)
+[MIT-NC (Non-Commercial)](LICENSE)
